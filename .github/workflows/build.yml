@@ -1,0 +1,1443 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: "Write build.gradle.kts"
+        run: |
+          cat > build.gradle.kts <<'CRAFTLOCK_EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          CRAFTLOCK_EOF
+
+      - name: "Write gradle.properties"
+        run: |
+          cat > gradle.properties <<'CRAFTLOCK_EOF'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          kotlin.code.style=official
+          CRAFTLOCK_EOF
+
+      - name: "Write settings.gradle.kts"
+        run: |
+          cat > settings.gradle.kts <<'CRAFTLOCK_EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "CraftLock"
+          include(":app")
+          CRAFTLOCK_EOF
+
+      - name: "Write app/build.gradle.kts"
+        run: |
+          mkdir -p app
+          cat > app/build.gradle.kts <<'CRAFTLOCK_EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.rupom.craftlock"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.rupom.craftlock"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
+                  versionName = System.getenv("VERSION_NAME") ?: "1.0"
+              }
+
+              signingConfigs {
+                  create("release") {
+                      storeFile = file("craftlock.jks")
+                      storePassword = "craftlock123"
+                      keyAlias = "craftlock"
+                      keyPassword = "craftlock123"
+                  }
+              }
+
+              buildTypes {
+                  release {
+                      signingConfig = signingConfigs.getByName("release")
+                      isMinifyEnabled = false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+              buildFeatures {
+                  compose = true
+              }
+              composeOptions {
+                  kotlinCompilerExtensionVersion = "1.5.14"
+              }
+              lint {
+                  abortOnError = false
+                  checkReleaseBuilds = false
+              }
+              packaging {
+                  resources {
+                      excludes += "/META-INF/{AL2.0,LGPL2.1}"
+                  }
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.activity:activity-compose:1.9.1")
+              implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.4")
+              implementation(platform("androidx.compose:compose-bom:2024.06.00"))
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.foundation:foundation")
+              implementation("androidx.compose.material3:material3")
+              implementation("androidx.work:work-runtime-ktx:2.9.1")
+              implementation("dev.rikka.shizuku:api:13.1.5")
+              implementation("dev.rikka.shizuku:provider:13.1.5")
+          }
+          CRAFTLOCK_EOF
+
+      - name: "Write app/src/main/AndroidManifest.xml"
+        run: |
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'CRAFTLOCK_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.SET_WALLPAPER" />
+              <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+              <uses-feature
+                  android:name="android.software.live_wallpaper"
+                  android:required="false" />
+
+              <queries>
+                  <package android:name="moe.shizuku.privileged.api" />
+              </queries>
+
+              <application
+                  android:allowBackup="false"
+                  android:icon="@mipmap/ic_launcher"
+                  android:label="@string/app_name"
+                  android:theme="@style/Theme.CraftLock">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".wallpaper.VideoWallpaperService"
+                      android:exported="true"
+                      android:label="@string/video_wallpaper_name"
+                      android:permission="android.permission.BIND_WALLPAPER">
+                      <intent-filter>
+                          <action android:name="android.service.wallpaper.WallpaperService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.service.wallpaper"
+                          android:resource="@xml/video_wallpaper" />
+                  </service>
+
+                  <provider
+                      android:name="rikka.shizuku.ShizukuProvider"
+                      android:authorities="${applicationId}.shizuku"
+                      android:enabled="true"
+                      android:exported="true"
+                      android:multiprocess="false"
+                      android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+              </application>
+          </manifest>
+          CRAFTLOCK_EOF
+
+      - name: "Write app/src/main/java/com/rupom/craftlock/MainActivity.kt"
+        run: |
+          mkdir -p app/src/main/java/com/rupom/craftlock
+          cat > app/src/main/java/com/rupom/craftlock/MainActivity.kt <<'CRAFTLOCK_EOF'
+          package com.rupom.craftlock
+
+          import android.os.Bundle
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.BackHandler
+          import androidx.activity.compose.setContent
+          import androidx.activity.enableEdgeToEdge
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableStateOf
+          import androidx.compose.runtime.saveable.rememberSaveable
+          import androidx.compose.runtime.setValue
+          import com.rupom.craftlock.ui.CraftLockTheme
+          import com.rupom.craftlock.ui.HomeScreen
+          import com.rupom.craftlock.ui.WallpaperScreen
+
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  enableEdgeToEdge()
+                  setContent {
+                      CraftLockTheme {
+                          CraftLockApp()
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun CraftLockApp() {
+              var screen by rememberSaveable { mutableStateOf("home") }
+              BackHandler(enabled = screen != "home") { screen = "home" }
+              when (screen) {
+                  "wallpaper" -> WallpaperScreen(onBack = { screen = "home" })
+                  else -> HomeScreen(onOpen = { screen = it })
+              }
+          }
+          CRAFTLOCK_EOF
+
+      - name: "Write app/src/main/java/com/rupom/craftlock/Permissions.kt"
+        run: |
+          mkdir -p app/src/main/java/com/rupom/craftlock
+          cat > app/src/main/java/com/rupom/craftlock/Permissions.kt <<'CRAFTLOCK_EOF'
+          package com.rupom.craftlock
+
+          import android.Manifest
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.net.Uri
+          import android.os.Build
+          import android.os.PowerManager
+          import android.provider.Settings
+          import androidx.core.content.ContextCompat
+          import rikka.shizuku.Shizuku
+
+          enum class ShizukuState { NOT_INSTALLED, NOT_RUNNING, NEEDS_PERMISSION, READY }
+
+          data class PermState(
+              val battery: Boolean,
+              val overlay: Boolean,
+              val notifications: Boolean,
+              val shizuku: ShizukuState
+          )
+
+          object Permissions {
+              private const val SHIZUKU_PKG = "moe.shizuku.privileged.api"
+
+              fun read(ctx: Context): PermState = PermState(
+                  battery = isBatteryUnrestricted(ctx),
+                  overlay = Settings.canDrawOverlays(ctx),
+                  notifications = hasNotifications(ctx),
+                  shizuku = shizukuState(ctx)
+              )
+
+              private fun isBatteryUnrestricted(ctx: Context): Boolean {
+                  val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+                  return pm.isIgnoringBatteryOptimizations(ctx.packageName)
+              }
+
+              private fun hasNotifications(ctx: Context): Boolean {
+                  if (Build.VERSION.SDK_INT < 33) return true
+                  return ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) ==
+                      PackageManager.PERMISSION_GRANTED
+              }
+
+              private fun shizukuInstalled(ctx: Context): Boolean = try {
+                  ctx.packageManager.getPackageInfo(SHIZUKU_PKG, 0)
+                  true
+              } catch (e: Exception) {
+                  false
+              }
+
+              private fun shizukuState(ctx: Context): ShizukuState {
+                  val installed = shizukuInstalled(ctx)
+                  val running = try {
+                      Shizuku.pingBinder()
+                  } catch (e: Throwable) {
+                      false
+                  }
+                  if (!running) return if (installed) ShizukuState.NOT_RUNNING else ShizukuState.NOT_INSTALLED
+                  return try {
+                      if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                          ShizukuState.READY
+                      } else {
+                          ShizukuState.NEEDS_PERMISSION
+                      }
+                  } catch (e: Throwable) {
+                      ShizukuState.NOT_RUNNING
+                  }
+              }
+
+              fun requestBattery(ctx: Context) {
+                  val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}"))
+                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                  try {
+                      ctx.startActivity(i)
+                  } catch (e: Exception) {
+                      ctx.startActivity(
+                          Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      )
+                  }
+              }
+
+              fun requestOverlay(ctx: Context) {
+                  ctx.startActivity(
+                      Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))
+                          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                  )
+              }
+
+              fun requestShizuku() {
+                  try {
+                      Shizuku.requestPermission(1001)
+                  } catch (e: Throwable) {
+                      // Shizuku is not ready yet
+                  }
+              }
+
+              fun openShizukuApp(ctx: Context) {
+                  val launch = ctx.packageManager.getLaunchIntentForPackage(SHIZUKU_PKG)
+                  if (launch != null) {
+                      ctx.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                  } else {
+                      ctx.startActivity(
+                          Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/RikkaApps/Shizuku/releases"))
+                              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      )
+                  }
+              }
+          }
+          CRAFTLOCK_EOF
+
+      - name: "Write app/src/main/java/com/rupom/craftlock/ui/HomeScreen.kt"
+        run: |
+          mkdir -p app/src/main/java/com/rupom/craftlock/ui
+          cat > app/src/main/java/com/rupom/craftlock/ui/HomeScreen.kt <<'CRAFTLOCK_EOF'
+          package com.rupom.craftlock.ui
+
+          import android.Manifest
+          import android.os.Build
+          import androidx.activity.compose.rememberLauncherForActivityResult
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.compose.foundation.clickable
+          import androidx.compose.foundation.layout.Arrangement
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.PaddingValues
+          import androidx.compose.foundation.layout.Row
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.foundation.layout.fillMaxWidth
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.foundation.lazy.LazyColumn
+          import androidx.compose.foundation.lazy.items
+          import androidx.compose.material3.Button
+          import androidx.compose.material3.Card
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.OutlinedButton
+          import androidx.compose.material3.Scaffold
+          import androidx.compose.material3.Text
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableStateOf
+          import androidx.compose.runtime.remember
+          import androidx.compose.runtime.setValue
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.unit.dp
+          import androidx.lifecycle.Lifecycle
+          import androidx.lifecycle.compose.LifecycleEventEffect
+          import com.rupom.craftlock.Permissions
+          import com.rupom.craftlock.ShizukuState
+
+          private data class FeatureModule(val id: String, val title: String, val desc: String, val ready: Boolean)
+
+          private val featureModules = listOf(
+              FeatureModule("wallpaper", "Wallpaper", "Image, video and auto-change wallpapers for home and lock screen", true),
+              FeatureModule("lockscreen", "Lock Screen", "Clock style, shortcuts, notification layout", false),
+              FeatureModule("watchface", "Watch Face / AOD", "Custom clock faces for lock screen and always-on display", false),
+              FeatureModule("quickpanel", "Quick Panel and Status Bar", "Tiles, icons, clock and battery style", false),
+              FeatureModule("navbar", "Navigation Bar", "Gestures and navigation layout", false),
+              FeatureModule("sound", "Sound Assistant", "Per-app volume, volume panel, equalizer", false),
+              FeatureModule("keyboard", "Keyboard Tools", "Keyboard layout and shortcuts", false),
+              FeatureModule("routines", "Routines", "Automate settings by time, place or app", false),
+              FeatureModule("edge", "Edge Lighting", "Notification edge light styles", false)
+          )
+
+          @Composable
+          fun HomeScreen(onOpen: (String) -> Unit) {
+              val ctx = LocalContext.current
+              var perms by remember { mutableStateOf(Permissions.read(ctx)) }
+              LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { perms = Permissions.read(ctx) }
+              val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+                  perms = Permissions.read(ctx)
+              }
+
+              Scaffold { inner ->
+                  LazyColumn(
+                      modifier = Modifier
+                          .padding(inner)
+                          .fillMaxSize(),
+                      contentPadding = PaddingValues(16.dp),
+                      verticalArrangement = Arrangement.spacedBy(12.dp)
+                  ) {
+                      item {
+                          Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                              Text("CraftLock", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                              Text(
+                                  "Customize every small thing of your phone",
+                                  style = MaterialTheme.typography.bodyMedium,
+                                  color = MaterialTheme.colorScheme.onSurfaceVariant
+                              )
+                          }
+                      }
+                      item { SectionTitle("Modules") }
+                      items(featureModules) { m -> ModuleCard(m, onOpen) }
+                      item { SectionTitle("Permissions") }
+                      item {
+                          PermRow("Battery: unrestricted", "Keeps auto wallpaper change running", perms.battery, "Allow") {
+                              Permissions.requestBattery(ctx)
+                          }
+                      }
+                      item {
+                          PermRow("Draw over other apps", "Needed by lock screen and watch face modules", perms.overlay, "Allow") {
+                              Permissions.requestOverlay(ctx)
+                          }
+                      }
+                      item {
+                          PermRow("Notifications", "Needed by notification-related modules", perms.notifications, "Allow") {
+                              if (Build.VERSION.SDK_INT >= 33) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                          }
+                      }
+                      item {
+                          val (status, label) = when (perms.shizuku) {
+                              ShizukuState.READY -> "Connected" to ""
+                              ShizukuState.NEEDS_PERMISSION -> "Running, permission needed" to "Grant"
+                              ShizukuState.NOT_RUNNING -> "Installed, not running" to "Open"
+                              ShizukuState.NOT_INSTALLED -> "Not installed" to "Get"
+                          }
+                          PermRow("Shizuku (deep system access)", status, perms.shizuku == ShizukuState.READY, label) {
+                              if (perms.shizuku == ShizukuState.NEEDS_PERMISSION) {
+                                  Permissions.requestShizuku()
+                              } else {
+                                  Permissions.openShizukuApp(ctx)
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          private fun SectionTitle(text: String) {
+              Text(
+                  text,
+                  style = MaterialTheme.typography.titleMedium,
+                  fontWeight = FontWeight.SemiBold,
+                  modifier = Modifier.padding(top = 8.dp)
+              )
+          }
+
+          @Composable
+          private fun ModuleCard(m: FeatureModule, onOpen: (String) -> Unit) {
+              Card(
+                  modifier = Modifier
+                      .fillMaxWidth()
+                      .clickable(enabled = m.ready) { onOpen(m.id) }
+              ) {
+                  Row(
+                      modifier = Modifier
+                          .fillMaxWidth()
+                          .padding(16.dp),
+                      verticalAlignment = Alignment.CenterVertically
+                  ) {
+                      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                          Text(m.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                          Text(
+                              m.desc,
+                              style = MaterialTheme.typography.bodySmall,
+                              color = MaterialTheme.colorScheme.onSurfaceVariant
+                          )
+                      }
+                      Text(
+                          if (m.ready) "Open" else "Soon",
+                          style = MaterialTheme.typography.labelLarge,
+                          color = if (m.ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                      )
+                  }
+              }
+          }
+
+          @Composable
+          private fun PermRow(title: String, desc: String, granted: Boolean, action: String, onClick: () -> Unit) {
+              Card(modifier = Modifier.fillMaxWidth()) {
+                  Row(
+                      modifier = Modifier
+                          .fillMaxWidth()
+                          .padding(16.dp),
+                      verticalAlignment = Alignment.CenterVertically
+                  ) {
+                      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                          Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                          Text(
+                              desc,
+                              style = MaterialTheme.typography.bodySmall,
+                              color = MaterialTheme.colorScheme.onSurfaceVariant
+                          )
+                      }
+                      if (granted) {
+                          OutlinedButton(onClick = {}, enabled = false) { Text("Done") }
+                      } else {
+                          Button(onClick = onClick) { Text(action) }
+                      }
+                  }
+              }
+          }
+          CRAFTLOCK_EOF
+
+      - name: "Write app/src/main/java/com/rupom/craftlock/ui/Theme.kt"
+        run: |
+          mkdir -p app/src/main/java/com/rupom/craftlock/ui
+          cat > app/src/main/java/com/rupom/craftlock/ui/Theme.kt <<'CRAFTLOCK_EOF'
+          package com.rupom.craftlock.ui
+
+          import android.os.Build
+          import androidx.compose.foundation.isSystemInDarkTheme
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.darkColorScheme
+          import androidx.compose.material3.dynamicDarkColorScheme
+          import androidx.compose.material3.dynamicLightColorScheme
+          import androidx.compose.material3.lightColorScheme
+          import androidx.compose.runtime.Composable
+          import androidx.compose.ui.platform.LocalContext
+
+          @Composable
+          fun CraftLockTheme(content: @Composable () -> Unit) {
+              val dark = isSystemInDarkTheme()
+              val ctx = LocalContext.current
+              val scheme = when {
+                  Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
+                  dark -> darkColorScheme()
+                  else -> lightColorScheme()
+              }
+              MaterialTheme(colorScheme = scheme, content = content)
+          }
+          CRAFTLOCK_EOF
+
+      - name: "Write app/src/main/java/com/rupom/craftlock/ui/WallpaperScreen.kt"
+        run: |
+          mkdir -p app/src/main/java/com/rupom/craftlock/ui
+          cat > app/src/main/java/com/rupom/craftlock/ui/WallpaperScreen.kt <<'CRAFTLOCK_EOF'
+          @file:OptIn(ExperimentalMaterial3Api::class)
+
+          package com.rupom.craftlock.ui
+
+          import android.content.Intent
+          import android.graphics.Bitmap
+          import android.net.Uri
+          import android.widget.Toast
+          import androidx.activity.compose.rememberLauncherForActivityResult
+          import androidx.activity.result.PickVisualMediaRequest
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.compose.foundation.Image
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.layout.Arrangement
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.Row
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.foundation.layout.fillMaxWidth
+          import androidx.compose.foundation.layout.height
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.foundation.rememberScrollState
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.foundation.verticalScroll
+          import androidx.compose.material3.Button
+          import androidx.compose.material3.Card
+          import androidx.compose.material3.ExperimentalMaterial3Api
+          import androidx.compose.material3.FilterChip
+          import androidx.compose.material3.LinearProgressIndicator
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.OutlinedButton
+          import androidx.compose.material3.Scaffold
+          import androidx.compose.material3.Slider
+          import androidx.compose.material3.Switch
+          import androidx.compose.material3.Text
+          import androidx.compose.material3.TextButton
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.LaunchedEffect
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableFloatStateOf
+          import androidx.compose.runtime.mutableIntStateOf
+          import androidx.compose.runtime.mutableLongStateOf
+          import androidx.compose.runtime.mutableStateOf
+          import androidx.compose.runtime.remember
+          import androidx.compose.runtime.rememberCoroutineScope
+          import androidx.compose.runtime.saveable.rememberSaveable
+          import androidx.compose.runtime.setValue
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.graphics.ImageBitmap
+          import androidx.compose.ui.graphics.asImageBitmap
+          import androidx.compose.ui.layout.ContentScale
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.unit.dp
+          import com.rupom.craftlock.wallpaper.AutoChange
+          import com.rupom.craftlock.wallpaper.WallpaperApplier
+          import com.rupom.craftlock.wallpaper.WallpaperImage
+          import com.rupom.craftlock.wallpaper.WallpaperPrefs
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.delay
+          import kotlinx.coroutines.launch
+          import kotlinx.coroutines.withContext
+          import java.io.FileOutputStream
+
+          private val intervals = listOf(15L to "15 min", 60L to "1 hour", 360L to "6 hours", 1440L to "24 hours")
+          private val targets = listOf(
+              WallpaperApplier.TARGET_BOTH to "Both",
+              WallpaperApplier.TARGET_HOME to "Home",
+              WallpaperApplier.TARGET_LOCK to "Lock"
+          )
+
+          @Composable
+          fun WallpaperScreen(onBack: () -> Unit) {
+              val ctx = LocalContext.current
+              val scope = rememberCoroutineScope()
+
+              var imageUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+              var base by remember { mutableStateOf<Bitmap?>(null) }
+              var dim by remember { mutableFloatStateOf(WallpaperPrefs.dim(ctx)) }
+              var blur by remember { mutableFloatStateOf(WallpaperPrefs.blur(ctx).toFloat()) }
+              var preview by remember { mutableStateOf<ImageBitmap?>(null) }
+              var busy by remember { mutableStateOf(false) }
+
+              var videoReady by remember { mutableStateOf(WallpaperPrefs.hasVideo(ctx)) }
+              var muted by remember { mutableStateOf(WallpaperPrefs.videoMuted(ctx)) }
+
+              var autoCount by remember { mutableIntStateOf(WallpaperPrefs.autoUris(ctx).size) }
+              var autoInterval by remember { mutableLongStateOf(WallpaperPrefs.autoInterval(ctx)) }
+              var autoTarget by remember { mutableIntStateOf(WallpaperPrefs.autoTarget(ctx)) }
+              var autoShuffle by remember { mutableStateOf(WallpaperPrefs.autoShuffle(ctx)) }
+              var autoOn by remember { mutableStateOf(WallpaperPrefs.autoEnabled(ctx)) }
+
+              fun toast(msg: String) = Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+
+              fun refreshAuto() {
+                  if (autoOn && autoCount > 0) AutoChange.schedule(ctx) else AutoChange.cancel(ctx)
+              }
+
+              // Decode the chosen image once (small size) for the preview.
+              LaunchedEffect(imageUri) {
+                  val u = imageUri
+                  base = if (u == null) {
+                      null
+                  } else {
+                      withContext(Dispatchers.Default) { WallpaperImage.decode(ctx, u, 900) }
+                  }
+              }
+
+              // Re-apply dim and blur to the preview when sliders move.
+              LaunchedEffect(base, dim, blur) {
+                  val b = base
+                  if (b == null) {
+                      preview = null
+                  } else {
+                      delay(100)
+                      preview = withContext(Dispatchers.Default) {
+                          try {
+                              WallpaperImage.process(b, dim, blur.toInt()).asImageBitmap()
+                          } catch (e: Throwable) {
+                              null
+                          }
+                      }
+                  }
+              }
+
+              val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+                  if (uri != null) imageUri = uri
+              }
+
+              val pickVideo = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+                  if (uri != null) {
+                      scope.launch {
+                          busy = true
+                          val ok = withContext(Dispatchers.IO) {
+                              try {
+                                  val tmp = WallpaperPrefs.videoTempFile(ctx)
+                                  ctx.contentResolver.openInputStream(uri)!!.use { input ->
+                                      FileOutputStream(tmp).use { out -> input.copyTo(out) }
+                                  }
+                                  tmp.renameTo(WallpaperPrefs.videoFile(ctx))
+                              } catch (e: Throwable) {
+                                  false
+                              }
+                          }
+                          if (ok) WallpaperPrefs.bumpVideoVersion(ctx)
+                          busy = false
+                          videoReady = ok && WallpaperPrefs.hasVideo(ctx)
+                          toast(if (ok) "Video ready" else "Could not read the video")
+                      }
+                  }
+              }
+
+              val pickAutoImages = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+                  if (uris.isNotEmpty()) {
+                      uris.forEach {
+                          try {
+                              ctx.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                          } catch (e: Exception) {
+                              // permission cannot be kept for this provider
+                          }
+                      }
+                      WallpaperPrefs.setAutoUris(ctx, uris.map { it.toString() })
+                      autoCount = uris.size
+                      refreshAuto()
+                  }
+              }
+
+              fun applyImage(target: Int) {
+                  val uri = imageUri ?: return
+                  scope.launch {
+                      busy = true
+                      WallpaperPrefs.setLook(ctx, dim, blur.toInt())
+                      val ok = withContext(Dispatchers.IO) {
+                          try {
+                              WallpaperApplier.setImage(ctx, uri, target, dim, blur.toInt())
+                          } catch (e: Throwable) {
+                              false
+                          }
+                      }
+                      busy = false
+                      toast(if (ok) "Wallpaper set" else "Failed to set wallpaper")
+                  }
+              }
+
+              Scaffold { inner ->
+                  Column(
+                      modifier = Modifier
+                          .padding(inner)
+                          .fillMaxSize()
+                          .verticalScroll(rememberScrollState())
+                          .padding(16.dp),
+                      verticalArrangement = Arrangement.spacedBy(16.dp)
+                  ) {
+                      Row(verticalAlignment = Alignment.CenterVertically) {
+                          TextButton(onClick = onBack) { Text("< Back") }
+                          Text("Wallpaper", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                      }
+                      if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+
+                      // Static image
+                      SectionCard("Image wallpaper") {
+                          val p = preview
+                          Box(
+                              modifier = Modifier
+                                  .fillMaxWidth()
+                                  .height(260.dp)
+                                  .clip(RoundedCornerShape(16.dp))
+                                  .background(MaterialTheme.colorScheme.surfaceVariant),
+                              contentAlignment = Alignment.Center
+                          ) {
+                              if (p != null) {
+                                  Image(
+                                      bitmap = p,
+                                      contentDescription = null,
+                                      contentScale = ContentScale.Crop,
+                                      modifier = Modifier.fillMaxSize()
+                                  )
+                              } else {
+                                  Text("No image selected", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                              }
+                          }
+                          OutlinedButton(
+                              onClick = {
+                                  pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                              },
+                              modifier = Modifier.fillMaxWidth()
+                          ) { Text("Choose image") }
+
+                          Text("Dim: ${(dim * 100).toInt()}%")
+                          Slider(value = dim, onValueChange = { dim = it }, valueRange = 0f..0.8f)
+                          Text("Blur: ${blur.toInt()}")
+                          Slider(value = blur, onValueChange = { blur = it }, valueRange = 0f..25f)
+
+                          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                              val enabled = imageUri != null && !busy
+                              Button(
+                                  onClick = { applyImage(WallpaperApplier.TARGET_HOME) },
+                                  enabled = enabled,
+                                  modifier = Modifier.weight(1f)
+                              ) { Text("Home") }
+                              Button(
+                                  onClick = { applyImage(WallpaperApplier.TARGET_LOCK) },
+                                  enabled = enabled,
+                                  modifier = Modifier.weight(1f)
+                              ) { Text("Lock") }
+                              Button(
+                                  onClick = { applyImage(WallpaperApplier.TARGET_BOTH) },
+                                  enabled = enabled,
+                                  modifier = Modifier.weight(1f)
+                              ) { Text("Both") }
+                          }
+                      }
+
+                      // Video
+                      SectionCard("Video wallpaper") {
+                          Text(
+                              if (videoReady) "Video is ready" else "No video selected",
+                              color = MaterialTheme.colorScheme.onSurfaceVariant
+                          )
+                          OutlinedButton(
+                              onClick = {
+                                  pickVideo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                              },
+                              enabled = !busy,
+                              modifier = Modifier.fillMaxWidth()
+                          ) { Text("Choose video") }
+                          SwitchRow("Mute video", muted) {
+                              muted = it
+                              WallpaperPrefs.setVideoMuted(ctx, it)
+                          }
+                          Button(
+                              onClick = { WallpaperApplier.openVideoWallpaperPicker(ctx) },
+                              enabled = videoReady && !busy,
+                              modifier = Modifier.fillMaxWidth()
+                          ) { Text("Set video wallpaper") }
+                          Text(
+                              "The system will ask where to apply it (home, lock or both).",
+                              style = MaterialTheme.typography.bodySmall,
+                              color = MaterialTheme.colorScheme.onSurfaceVariant
+                          )
+                      }
+
+                      // Auto change
+                      SectionCard("Auto change") {
+                          OutlinedButton(
+                              onClick = { pickAutoImages.launch(arrayOf("image/*")) },
+                              modifier = Modifier.fillMaxWidth()
+                          ) { Text(if (autoCount == 0) "Choose images" else "$autoCount images selected (tap to change)") }
+
+                          Text("Change every", style = MaterialTheme.typography.labelLarge)
+                          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                              intervals.forEach { (minutes, label) ->
+                                  FilterChip(
+                                      selected = autoInterval == minutes,
+                                      onClick = {
+                                          autoInterval = minutes
+                                          WallpaperPrefs.setAutoInterval(ctx, minutes)
+                                          refreshAuto()
+                                      },
+                                      label = { Text(label) }
+                                  )
+                              }
+                          }
+
+                          Text("Apply to", style = MaterialTheme.typography.labelLarge)
+                          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                              targets.forEach { (value, label) ->
+                                  FilterChip(
+                                      selected = autoTarget == value,
+                                      onClick = {
+                                          autoTarget = value
+                                          WallpaperPrefs.setAutoTarget(ctx, value)
+                                      },
+                                      label = { Text(label) }
+                                  )
+                              }
+                          }
+
+                          SwitchRow("Shuffle", autoShuffle) {
+                              autoShuffle = it
+                              WallpaperPrefs.setAutoShuffle(ctx, it)
+                          }
+                          SwitchRow("Auto change enabled", autoOn) {
+                              autoOn = it
+                              WallpaperPrefs.setAutoEnabled(ctx, it)
+                              refreshAuto()
+                          }
+                          OutlinedButton(
+                              onClick = {
+                                  WallpaperPrefs.setLook(ctx, dim, blur.toInt())
+                                  AutoChange.changeNow(ctx)
+                                  toast("Changing wallpaper")
+                              },
+                              enabled = autoCount > 0,
+                              modifier = Modifier.fillMaxWidth()
+                          ) { Text("Change now") }
+                          Text(
+                              "Android runs background jobs at most every 15 minutes. Set battery to unrestricted on the home screen for best results.",
+                              style = MaterialTheme.typography.bodySmall,
+                              color = MaterialTheme.colorScheme.onSurfaceVariant
+                          )
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          private fun SectionCard(title: String, content: @Composable () -> Unit) {
+              Card(modifier = Modifier.fillMaxWidth()) {
+                  Column(
+                      modifier = Modifier.padding(16.dp),
+                      verticalArrangement = Arrangement.spacedBy(12.dp)
+                  ) {
+                      Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                      content()
+                  }
+              }
+          }
+
+          @Composable
+          private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+              Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.SpaceBetween
+              ) {
+                  Text(label)
+                  Switch(checked = checked, onCheckedChange = onChange)
+              }
+          }
+          CRAFTLOCK_EOF
+
+      - name: "Write app/src/main/java/com/rupom/craftlock/wallpaper/AutoChange.kt"
+        run: |
+          mkdir -p app/src/main/java/com/rupom/craftlock/wallpaper
+          cat > app/src/main/java/com/rupom/craftlock/wallpaper/AutoChange.kt <<'CRAFTLOCK_EOF'
+          package com.rupom.craftlock.wallpaper
+
+          import android.content.Context
+          import android.net.Uri
+          import androidx.work.CoroutineWorker
+          import androidx.work.ExistingPeriodicWorkPolicy
+          import androidx.work.OneTimeWorkRequestBuilder
+          import androidx.work.PeriodicWorkRequestBuilder
+          import androidx.work.WorkManager
+          import androidx.work.WorkerParameters
+          import java.util.concurrent.TimeUnit
+          import kotlin.math.max
+
+          class AutoChangeWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+              override suspend fun doWork(): Result {
+                  val c = applicationContext
+                  val list = WallpaperPrefs.autoUris(c)
+                  if (list.isEmpty()) return Result.success()
+                  val last = WallpaperPrefs.autoIndex(c)
+                  val next = if (WallpaperPrefs.autoShuffle(c) && list.size > 1) {
+                      var r: Int
+                      do {
+                          r = list.indices.random()
+                      } while (r == last)
+                      r
+                  } else {
+                      (last + 1) % list.size
+                  }
+                  try {
+                      WallpaperApplier.setImage(
+                          c,
+                          Uri.parse(list[next]),
+                          WallpaperPrefs.autoTarget(c),
+                          WallpaperPrefs.dim(c),
+                          WallpaperPrefs.blur(c)
+                      )
+                  } catch (e: Throwable) {
+                      // skip an unreadable image, the next run tries the following one
+                  }
+                  WallpaperPrefs.setAutoIndex(c, next)
+                  return Result.success()
+              }
+          }
+
+          object AutoChange {
+              private const val NAME = "craftlock_auto_wallpaper"
+
+              fun schedule(c: Context) {
+                  val minutes = max(15L, WallpaperPrefs.autoInterval(c))
+                  val req = PeriodicWorkRequestBuilder<AutoChangeWorker>(minutes, TimeUnit.MINUTES).build()
+                  WorkManager.getInstance(c).enqueueUniquePeriodicWork(NAME, ExistingPeriodicWorkPolicy.UPDATE, req)
+              }
+
+              fun cancel(c: Context) {
+                  WorkManager.getInstance(c).cancelUniqueWork(NAME)
+              }
+
+              fun changeNow(c: Context) {
+                  WorkManager.getInstance(c).enqueue(OneTimeWorkRequestBuilder<AutoChangeWorker>().build())
+              }
+          }
+          CRAFTLOCK_EOF
+
+      - name: "Write app/src/main/java/com/rupom/craftlock/wallpaper/VideoWallpaperService.kt"
+        run: |
+          mkdir -p app/src/main/java/com/rupom/craftlock/wallpaper
+          cat > app/src/main/java/com/rupom/craftlock/wallpaper/VideoWallpaperService.kt <<'CRAFTLOCK_EOF'
+          package com.rupom.craftlock.wallpaper
+
+          import android.media.MediaPlayer
+          import android.service.wallpaper.WallpaperService
+          import android.view.SurfaceHolder
+
+          class VideoWallpaperService : WallpaperService() {
+
+              override fun onCreateEngine(): Engine = VideoEngine()
+
+              inner class VideoEngine : Engine() {
+                  private var player: MediaPlayer? = null
+                  private var loadedVersion = -1L
+
+                  override fun onSurfaceCreated(holder: SurfaceHolder) {
+                      super.onSurfaceCreated(holder)
+                      startPlayer(holder)
+                  }
+
+                  override fun onVisibilityChanged(visible: Boolean) {
+                      super.onVisibilityChanged(visible)
+                      if (!visible) {
+                          try {
+                              player?.pause()
+                          } catch (e: Exception) {
+                              // player not ready
+                          }
+                          return
+                      }
+                      // A new video was chosen while this wallpaper was active: reload it.
+                      if (loadedVersion != WallpaperPrefs.videoVersion(applicationContext)) {
+                          surfaceHolder?.let { startPlayer(it) }
+                          return
+                      }
+                      val p = player ?: return
+                      try {
+                          applyVolume(p)
+                          p.start()
+                      } catch (e: Exception) {
+                          // player not ready yet
+                      }
+                  }
+
+                  override fun onSurfaceDestroyed(holder: SurfaceHolder) {
+                      releasePlayer()
+                      super.onSurfaceDestroyed(holder)
+                  }
+
+                  override fun onDestroy() {
+                      releasePlayer()
+                      super.onDestroy()
+                  }
+
+                  private fun applyVolume(p: MediaPlayer) {
+                      val v = if (WallpaperPrefs.videoMuted(applicationContext)) 0f else 1f
+                      p.setVolume(v, v)
+                  }
+
+                  private fun startPlayer(holder: SurfaceHolder) {
+                      releasePlayer()
+                      loadedVersion = WallpaperPrefs.videoVersion(applicationContext)
+                      val file = WallpaperPrefs.videoFile(applicationContext)
+                      if (!file.exists()) return
+                      try {
+                          val mp = MediaPlayer()
+                          mp.setSurface(holder.surface)
+                          mp.setDataSource(file.absolutePath)
+                          mp.isLooping = true
+                          mp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING)
+                          applyVolume(mp)
+                          mp.setOnErrorListener { _, _, _ -> true }
+                          mp.setOnPreparedListener {
+                              if (isVisible) it.start()
+                          }
+                          mp.prepareAsync()
+                          player = mp
+                      } catch (e: Exception) {
+                          releasePlayer()
+                      }
+                  }
+
+                  private fun releasePlayer() {
+                      try {
+                          player?.release()
+                      } catch (e: Exception) {
+                          // ignore
+                      }
+                      player = null
+                  }
+              }
+          }
+          CRAFTLOCK_EOF
+
+      - name: "Write app/src/main/java/com/rupom/craftlock/wallpaper/WallpaperApplier.kt"
+        run: |
+          mkdir -p app/src/main/java/com/rupom/craftlock/wallpaper
+          cat > app/src/main/java/com/rupom/craftlock/wallpaper/WallpaperApplier.kt <<'CRAFTLOCK_EOF'
+          package com.rupom.craftlock.wallpaper
+
+          import android.app.WallpaperManager
+          import android.content.ComponentName
+          import android.content.Context
+          import android.content.Intent
+          import android.net.Uri
+
+          object WallpaperApplier {
+              const val TARGET_BOTH = 0
+              const val TARGET_HOME = 1
+              const val TARGET_LOCK = 2
+
+              private const val MAX_SIDE = 4096
+
+              fun setImage(context: Context, uri: Uri, target: Int, dim: Float, blur: Int): Boolean {
+                  val wm = WallpaperManager.getInstance(context)
+                  val src = WallpaperImage.decode(context, uri, MAX_SIDE) ?: return false
+                  val out = WallpaperImage.process(src, dim, blur)
+                  val flags = when (target) {
+                      TARGET_HOME -> WallpaperManager.FLAG_SYSTEM
+                      TARGET_LOCK -> WallpaperManager.FLAG_LOCK
+                      else -> WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK
+                  }
+                  try {
+                      wm.setBitmap(out, null, true, flags)
+                  } finally {
+                      if (out !== src) out.recycle()
+                      src.recycle()
+                  }
+                  return true
+              }
+
+              fun openVideoWallpaperPicker(context: Context) {
+                  val component = ComponentName(context, VideoWallpaperService::class.java)
+                  val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
+                      .putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT, component)
+                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                  try {
+                      context.startActivity(intent)
+                  } catch (e: Exception) {
+                      context.startActivity(
+                          Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      )
+                  }
+              }
+          }
+          CRAFTLOCK_EOF
+
+      - name: "Write app/src/main/java/com/rupom/craftlock/wallpaper/WallpaperImage.kt"
+        run: |
+          mkdir -p app/src/main/java/com/rupom/craftlock/wallpaper
+          cat > app/src/main/java/com/rupom/craftlock/wallpaper/WallpaperImage.kt <<'CRAFTLOCK_EOF'
+          package com.rupom.craftlock.wallpaper
+
+          import android.content.Context
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.ImageDecoder
+          import android.graphics.Matrix
+          import android.media.ExifInterface
+          import android.net.Uri
+          import android.os.Build
+          import kotlin.math.ceil
+          import kotlin.math.max
+          import kotlin.math.min
+
+          object WallpaperImage {
+
+              /** Decodes an image (EXIF rotation applied) so its longest side is at most maxSide. */
+              fun decode(context: Context, uri: Uri, maxSide: Int): Bitmap? = try {
+                  if (Build.VERSION.SDK_INT >= 28) {
+                      decodeModern(context, uri, maxSide)
+                  } else {
+                      decodeLegacy(context, uri, maxSide)
+                  }
+              } catch (e: Throwable) {
+                  null
+              }
+
+              private fun sampleFor(longest: Int, maxSide: Int): Int =
+                  max(1, ceil(longest / maxSide.toDouble()).toInt())
+
+              private fun decodeModern(context: Context, uri: Uri, maxSide: Int): Bitmap {
+                  val source = ImageDecoder.createSource(context.contentResolver, uri)
+                  return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                      decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                      decoder.setTargetSampleSize(sampleFor(max(info.size.width, info.size.height), maxSide))
+                  }
+              }
+
+              private fun decodeLegacy(context: Context, uri: Uri, maxSide: Int): Bitmap? {
+                  val cr = context.contentResolver
+                  val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                  cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                  if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+                  val opts = BitmapFactory.Options().apply {
+                      inSampleSize = sampleFor(max(bounds.outWidth, bounds.outHeight), maxSide)
+                  }
+                  val bmp = cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
+                  val orientation = try {
+                      cr.openInputStream(uri)?.use {
+                          ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+                      } ?: ExifInterface.ORIENTATION_NORMAL
+                  } catch (e: Exception) {
+                      ExifInterface.ORIENTATION_NORMAL
+                  }
+                  val degrees = when (orientation) {
+                      ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                      ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                      ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                      else -> 0f
+                  }
+                  if (degrees == 0f) return bmp
+                  val matrix = Matrix().apply { postRotate(degrees) }
+                  return Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+              }
+
+              /** Applies blur (0..25) and dim (0..1). Never recycles src; may return src itself. */
+              fun process(src: Bitmap, dim: Float, blur: Int): Bitmap {
+                  var bmp = src
+                  if (blur > 0) bmp = softBlur(src, blur)
+                  if (dim > 0f) {
+                      val out = Bitmap.createBitmap(bmp.width, bmp.height, Bitmap.Config.ARGB_8888)
+                      val canvas = Canvas(out)
+                      canvas.drawBitmap(bmp, 0f, 0f, null)
+                      canvas.drawColor(Color.argb((dim * 255).toInt(), 0, 0, 0))
+                      if (bmp !== src) bmp.recycle()
+                      bmp = out
+                  }
+                  return bmp
+              }
+
+              // Smooth blur: shrink in steps of at most 2x, then grow back in steps of at most 2x.
+              private fun softBlur(src: Bitmap, strength: Int): Bitmap {
+                  val factor = 1f + strength * 1.6f
+                  val tw = max(1, (src.width / factor).toInt())
+                  val th = max(1, (src.height / factor).toInt())
+                  val small = resizeStaged(src, tw, th)
+                  val big = resizeStaged(small, src.width, src.height)
+                  if (small !== src && small !== big) small.recycle()
+                  return big
+              }
+
+              private fun resizeStaged(src: Bitmap, tw: Int, th: Int): Bitmap {
+                  var cur = src
+                  while (cur.width != tw || cur.height != th) {
+                      val nw = if (cur.width > tw) max(tw, cur.width / 2) else min(tw, cur.width * 2)
+                      val nh = if (cur.height > th) max(th, cur.height / 2) else min(th, cur.height * 2)
+                      val next = Bitmap.createScaledBitmap(cur, nw, nh, true)
+                      if (cur !== src) cur.recycle()
+                      cur = next
+                  }
+                  return cur
+              }
+          }
+          CRAFTLOCK_EOF
+
+      - name: "Write app/src/main/java/com/rupom/craftlock/wallpaper/WallpaperPrefs.kt"
+        run: |
+          mkdir -p app/src/main/java/com/rupom/craftlock/wallpaper
+          cat > app/src/main/java/com/rupom/craftlock/wallpaper/WallpaperPrefs.kt <<'CRAFTLOCK_EOF'
+          package com.rupom.craftlock.wallpaper
+
+          import android.content.Context
+          import java.io.File
+
+          object WallpaperPrefs {
+              private const val FILE = "craftlock_wallpaper"
+
+              private fun sp(c: Context) = c.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+
+              // Video wallpaper
+              fun videoFile(c: Context) = File(c.filesDir, "wallpaper_video.mp4")
+              fun videoTempFile(c: Context) = File(c.filesDir, "wallpaper_video.tmp")
+              fun hasVideo(c: Context) = videoFile(c).exists()
+              fun videoMuted(c: Context) = sp(c).getBoolean("muted", true)
+              fun setVideoMuted(c: Context, v: Boolean) = sp(c).edit().putBoolean("muted", v).apply()
+              fun videoVersion(c: Context) = sp(c).getLong("video_version", 0L)
+              fun bumpVideoVersion(c: Context) =
+                  sp(c).edit().putLong("video_version", System.currentTimeMillis()).apply()
+
+              // Static look
+              fun dim(c: Context) = sp(c).getFloat("dim", 0f)
+              fun blur(c: Context) = sp(c).getInt("blur", 0)
+              fun setLook(c: Context, dim: Float, blur: Int) =
+                  sp(c).edit().putFloat("dim", dim).putInt("blur", blur).apply()
+
+              // Auto change
+              fun autoUris(c: Context): List<String> {
+                  val raw = sp(c).getString("auto_uris", "") ?: ""
+                  return if (raw.isEmpty()) emptyList() else raw.split("\n")
+              }
+              fun setAutoUris(c: Context, list: List<String>) =
+                  sp(c).edit().putString("auto_uris", list.joinToString("\n")).putInt("auto_index", -1).apply()
+              fun autoIndex(c: Context) = sp(c).getInt("auto_index", -1)
+              fun setAutoIndex(c: Context, v: Int) = sp(c).edit().putInt("auto_index", v).apply()
+              fun autoInterval(c: Context) = sp(c).getLong("auto_interval", 60L)
+              fun setAutoInterval(c: Context, v: Long) = sp(c).edit().putLong("auto_interval", v).apply()
+              fun autoTarget(c: Context) = sp(c).getInt("auto_target", 0)
+              fun setAutoTarget(c: Context, v: Int) = sp(c).edit().putInt("auto_target", v).apply()
+              fun autoShuffle(c: Context) = sp(c).getBoolean("auto_shuffle", false)
+              fun setAutoShuffle(c: Context, v: Boolean) = sp(c).edit().putBoolean("auto_shuffle", v).apply()
+              fun autoEnabled(c: Context) = sp(c).getBoolean("auto_enabled", false)
+              fun setAutoEnabled(c: Context, v: Boolean) = sp(c).edit().putBoolean("auto_enabled", v).apply()
+          }
+          CRAFTLOCK_EOF
+
+      - name: "Write app/src/main/res/drawable/ic_launcher_foreground.xml"
+        run: |
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_launcher_foreground.xml <<'CRAFTLOCK_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M34,52h40v28h-40z" />
+              <path
+                  android:fillColor="#00000000"
+                  android:pathData="M42,52v-8a12,12 0 0 1 24,0v8"
+                  android:strokeColor="#FFFFFF"
+                  android:strokeWidth="6" />
+              <path
+                  android:fillColor="#5B3FE0"
+                  android:pathData="M54,62m-4,0a4,4 0 1 0 8,0a4,4 0 1 0 -8,0" />
+          </vector>
+          CRAFTLOCK_EOF
+
+      - name: "Write app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml"
+        run: |
+          mkdir -p app/src/main/res/mipmap-anydpi-v26
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'CRAFTLOCK_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_bg" />
+              <foreground android:drawable="@drawable/ic_launcher_foreground" />
+          </adaptive-icon>
+          CRAFTLOCK_EOF
+
+      - name: "Write app/src/main/res/values/colors.xml"
+        run: |
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/colors.xml <<'CRAFTLOCK_EOF'
+          <resources>
+              <color name="ic_bg">#5B3FE0</color>
+          </resources>
+          CRAFTLOCK_EOF
+
+      - name: "Write app/src/main/res/values/strings.xml"
+        run: |
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/strings.xml <<'CRAFTLOCK_EOF'
+          <resources>
+              <string name="app_name">CraftLock</string>
+              <string name="video_wallpaper_name">CraftLock Video Wallpaper</string>
+          </resources>
+          CRAFTLOCK_EOF
+
+      - name: "Write app/src/main/res/values/themes.xml"
+        run: |
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/themes.xml <<'CRAFTLOCK_EOF'
+          <resources>
+              <style name="Theme.CraftLock" parent="android:Theme.Material.Light.NoActionBar" />
+          </resources>
+          CRAFTLOCK_EOF
+
+      - name: "Write app/src/main/res/values-night/themes.xml"
+        run: |
+          mkdir -p app/src/main/res/values-night
+          cat > app/src/main/res/values-night/themes.xml <<'CRAFTLOCK_EOF'
+          <resources>
+              <style name="Theme.CraftLock" parent="android:Theme.Material.NoActionBar" />
+          </resources>
+          CRAFTLOCK_EOF
+
+      - name: "Write app/src/main/res/xml/video_wallpaper.xml"
+        run: |
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/video_wallpaper.xml <<'CRAFTLOCK_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <wallpaper xmlns:android="http://schemas.android.com/apk/res/android" />
+          CRAFTLOCK_EOF
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Restore signing key
+        uses: actions/cache@v4
+        with:
+          path: app/craftlock.jks
+          key: craftlock-keystore-v1
+
+      - name: Create signing key if missing
+        run: |
+          if [ ! -f app/craftlock.jks ]; then
+            keytool -genkeypair -keystore app/craftlock.jks -alias craftlock \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass craftlock123 -keypass craftlock123 \
+              -dname "CN=CraftLock, O=Rupom, C=BD"
+          fi
+
+      - name: Build release APK
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: 1.0.${{ github.run_number }}
+        run: gradle :app:assembleRelease --no-daemon
+
+      - name: Rename APK
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk "out/CraftLock-v1.0.${{ github.run_number }}.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CraftLock-apk
+          path: out/*.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: CraftLock v1.0.${{ github.run_number }}
+          files: out/*.apk
